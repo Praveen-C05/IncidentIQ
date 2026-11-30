@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: incidentiq-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: incidentiq_user
+      POSTGRES_PASSWORD: incidentiq_password
+      POSTGRES_DB: incidentiq_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - incidentiq_postgres_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U incidentiq_user -d incidentiq_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: incidentiq-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - incidentiq_redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  incidentiq_postgres_data:
+    driver: local
+  incidentiq_redis_data:
+    driver: local

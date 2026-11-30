@@ -1,0 +1,10 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'services/*'
+
+onlyBuiltDependencies:
+  - '@scarf/scarf'
+  - 'esbuild'
+
+minimumReleaseAge: 0

@@ -1,0 +1,21 @@
+{
+  "name": "@incidentiq/validation",
+  "version": "1.0.0",
+  "private": true,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "typecheck": "tsc --noEmit",
+    "clean": "rimraf dist"
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@incidentiq/config": "workspace:*",
+    "@incidentiq/shared": "workspace:*",
+    "typescript": "^5.8.2"
+  }
+}
