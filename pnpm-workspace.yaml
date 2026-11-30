@@ -3,8 +3,9 @@ packages:
   - 'packages/*'
   - 'services/*'
 
-onlyBuiltDependencies:
-  - '@scarf/scarf'
-  - 'esbuild'
-
 minimumReleaseAge: 0
+
+allowBuilds:
+  '@scarf/scarf': true
+  argon2: true
+  esbuild: true
