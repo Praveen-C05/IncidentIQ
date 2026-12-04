@@ -2,19 +2,42 @@ import { z } from 'zod';
 
 // Authentication Schemas
 export const registerSchema = z.object({
-  email: z.string().email('Please enter a valid email address'),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Please enter a valid email address')
+    .max(255, 'Email must not exceed 255 characters'),
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters')
+    .max(128, 'Password must not exceed 128 characters')
     .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
     .regex(/[0-9]/, 'Password must contain at least one number'),
-  fullName: z.string().min(2, 'Full name must be at least 2 characters'),
-  organizationName: z.string().min(2, 'Organization name must be at least 2 characters'),
+  fullName: z
+    .string()
+    .trim()
+    .min(2, 'Full name must be at least 2 characters')
+    .max(255, 'Full name must not exceed 255 characters'),
+  organizationName: z
+    .string()
+    .trim()
+    .min(2, 'Organization name must be at least 2 characters')
+    .max(255, 'Organization name must not exceed 255 characters'),
 });
 
 export const loginSchema = z.object({
-  email: z.string().email('Please enter a valid email address'),
-  password: z.string().min(1, 'Password is required'),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Please enter a valid email address')
+    .max(255, 'Email must not exceed 255 characters'),
+  password: z
+    .string()
+    .min(1, 'Password is required')
+    .max(128, 'Password must not exceed 128 characters'),
+  organizationId: z.string().uuid('Organization ID must be a valid UUID').optional(),
 });
 
 // Organization & Project Schemas

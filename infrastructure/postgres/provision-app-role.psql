@@ -1,0 +1,340 @@
+-- IncidentIQ Runtime Role Provisioning Script
+-- Run as migration/database administrator (e.g., incidentiq_user) BEFORE applying RLS policies or grants.
+-- Requires APP_DB_PASSWORD, AUTH_DB_PASSWORD, and IDENTITY_DB_PASSWORD in the process environment;
+-- never hardcode or pass passwords via CLI arguments.
+--
+-- Roles provisioned (strictly separate from migration owner `incidentiq_user`):
+--   1. incidentiq_app             (LOGIN, NOINHERIT, NOBYPASSRLS)   - tenant-scoped domain queries only (no identity tables or password_hash)
+--   2. incidentiq_auth_reader     (NOLOGIN, NOINHERIT, NOBYPASSRLS) - capability role: login credential SELECT on users (incl. password_hash)
+--   3. incidentiq_auth            (LOGIN, INHERIT, NOBYPASSRLS)     - AUTH_DATABASE_URL login role inheriting ONLY incidentiq_auth_reader
+--   4. incidentiq_identity_access (NOLOGIN, NOINHERIT, NOBYPASSRLS) - capability role: identity/signup/membership access (no password_hash SELECT)
+--   5. incidentiq_identity        (LOGIN, INHERIT, NOBYPASSRLS)     - IDENTITY_DATABASE_URL login role inheriting ONLY incidentiq_identity_access
+--
+-- Example (PowerShell):
+--   $env:APP_DB_PASSWORD = "<strong-random-password>"
+--   $env:AUTH_DB_PASSWORD = "<different-strong-random-password>"
+--   $env:IDENTITY_DB_PASSWORD = "<another-different-strong-random-password>"
+--   Get-Content infrastructure/postgres/provision-app-role.psql -Raw | docker exec -e APP_DB_PASSWORD -e AUTH_DB_PASSWORD -e IDENTITY_DB_PASSWORD -i incidentiq-postgres psql -U incidentiq_user -d incidentiq_db
+
+\set ON_ERROR_STOP on
+\getenv app_password APP_DB_PASSWORD
+\getenv auth_password AUTH_DB_PASSWORD
+\getenv identity_password IDENTITY_DB_PASSWORD
+
+\if :{?app_password}
+\else
+  \warn 'APP_DB_PASSWORD environment variable must be set before running provision-app-role.psql'
+  \quit 1
+\endif
+
+\if :{?auth_password}
+\else
+  \warn 'AUTH_DB_PASSWORD environment variable must be set before running provision-app-role.psql'
+  \quit 1
+\endif
+
+\if :{?identity_password}
+\else
+  \warn 'IDENTITY_DB_PASSWORD environment variable must be set before running provision-app-role.psql'
+  \quit 1
+\endif
+
+SELECT 'DO $$ BEGIN RAISE EXCEPTION ''APP_DB_PASSWORD must not be empty''; END $$;'
+WHERE length(btrim(:'app_password')) = 0
+\gexec
+
+SELECT 'DO $$ BEGIN RAISE EXCEPTION ''AUTH_DB_PASSWORD must not be empty''; END $$;'
+WHERE length(btrim(:'auth_password')) = 0
+\gexec
+
+SELECT 'DO $$ BEGIN RAISE EXCEPTION ''IDENTITY_DB_PASSWORD must not be empty''; END $$;'
+WHERE length(btrim(:'identity_password')) = 0
+\gexec
+
+SELECT 'DO $$ BEGIN RAISE EXCEPTION ''APP_DB_PASSWORD, AUTH_DB_PASSWORD, and IDENTITY_DB_PASSWORD must all be distinct''; END $$;'
+WHERE :'app_password' = :'auth_password'
+   OR :'app_password' = :'identity_password'
+   OR :'auth_password' = :'identity_password'
+\gexec
+
+-- 1. General tenant-domain runtime role: incidentiq_app (standalone outside transactions/DO blocks)
+SELECT format(
+  'CREATE ROLE incidentiq_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L',
+  :'app_password'
+)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'incidentiq_app')
+\gexec
+
+SELECT format(
+  'ALTER ROLE incidentiq_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L',
+  :'app_password'
+)
+\gexec
+
+-- 2. Credential lookup capability role: incidentiq_auth_reader (NOLOGIN, non-superuser)
+SELECT 'CREATE ROLE incidentiq_auth_reader WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'incidentiq_auth_reader')
+\gexec
+
+ALTER ROLE incidentiq_auth_reader WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+
+-- 3. Dedicated login authentication role: incidentiq_auth (inherits ONLY incidentiq_auth_reader)
+SELECT format(
+  'CREATE ROLE incidentiq_auth WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L',
+  :'auth_password'
+)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'incidentiq_auth')
+\gexec
+
+SELECT format(
+  'ALTER ROLE incidentiq_auth WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L',
+  :'auth_password'
+)
+\gexec
+
+-- 4. Identity & membership capability role: incidentiq_identity_access (NOLOGIN, non-superuser)
+SELECT 'CREATE ROLE incidentiq_identity_access WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'incidentiq_identity_access')
+\gexec
+
+ALTER ROLE incidentiq_identity_access WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+
+-- 5. Dedicated login identity role: incidentiq_identity (inherits ONLY incidentiq_identity_access)
+SELECT format(
+  'CREATE ROLE incidentiq_identity WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L',
+  :'identity_password'
+)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'incidentiq_identity')
+\gexec
+
+SELECT format(
+  'ALTER ROLE incidentiq_identity WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L',
+  :'identity_password'
+)
+\gexec
+
+-- Bind capability roles solely to their dedicated login roles (never to incidentiq_app)
+GRANT incidentiq_auth_reader TO incidentiq_auth;
+GRANT incidentiq_identity_access TO incidentiq_identity;
+
+-- Explicit database CONNECT privileges (revoke implicit PUBLIC connect & temp)
+REVOKE ALL ON DATABASE incidentiq_db
+  FROM PUBLIC, incidentiq_app, incidentiq_auth_reader, incidentiq_auth, incidentiq_identity_access, incidentiq_identity;
+GRANT CONNECT ON DATABASE incidentiq_db TO incidentiq_app, incidentiq_auth, incidentiq_identity;
+
+-- Restrict public schema (USAGE only, no CREATE)
+REVOKE ALL ON SCHEMA public
+  FROM PUBLIC, incidentiq_app, incidentiq_auth_reader, incidentiq_auth, incidentiq_identity_access, incidentiq_identity;
+GRANT USAGE ON SCHEMA public
+  TO incidentiq_app, incidentiq_auth_reader, incidentiq_auth, incidentiq_identity_access, incidentiq_identity;
+
+-- Explicitly revoke any drizzle migration schema & object privileges from PUBLIC and all runtime roles
+REVOKE ALL ON SCHEMA drizzle
+  FROM PUBLIC, incidentiq_app, incidentiq_auth_reader, incidentiq_auth, incidentiq_identity_access, incidentiq_identity;
+REVOKE ALL ON ALL TABLES IN SCHEMA drizzle
+  FROM PUBLIC, incidentiq_app, incidentiq_auth_reader, incidentiq_auth, incidentiq_identity_access, incidentiq_identity;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA drizzle
+  FROM PUBLIC, incidentiq_app, incidentiq_auth_reader, incidentiq_auth, incidentiq_identity_access, incidentiq_identity;
+
+-- Post-provisioning role & privilege verification
+SELECT
+  rolname,
+  rolcanlogin,
+  rolsuper,
+  rolcreaterole,
+  rolcreatedb,
+  rolinherit,
+  rolbypassrls,
+  has_database_privilege(rolname, 'incidentiq_db', 'CONNECT') AS can_connect_db,
+  has_database_privilege(rolname, 'incidentiq_db', 'TEMPORARY') AS can_temp_db,
+  has_schema_privilege(rolname, 'public', 'USAGE') AS can_use_public,
+  has_schema_privilege(rolname, 'public', 'CREATE') AS can_create_in_public,
+  has_schema_privilege(rolname, 'drizzle', 'USAGE') AS can_access_drizzle
+FROM pg_roles
+WHERE rolname IN (
+  'incidentiq_app',
+  'incidentiq_auth_reader',
+  'incidentiq_auth',
+  'incidentiq_identity_access',
+  'incidentiq_identity',
+  'incidentiq_user'
+)
+ORDER BY rolname;
+
+-- Verify bidirectional role memberships
+SELECT
+  granted_role.rolname AS granted_role,
+  member_role.rolname AS member_role,
+  am.admin_option
+FROM pg_auth_members am
+JOIN pg_roles granted_role ON granted_role.oid = am.roleid
+JOIN pg_roles member_role ON member_role.oid = am.member
+WHERE granted_role.rolname IN (
+  'incidentiq_app', 'incidentiq_auth_reader', 'incidentiq_auth', 'incidentiq_identity_access', 'incidentiq_identity'
+)
+   OR member_role.rolname IN (
+  'incidentiq_app', 'incidentiq_auth_reader', 'incidentiq_auth', 'incidentiq_identity_access', 'incidentiq_identity'
+)
+ORDER BY 1, 2;
+
+-- Fail-closed assertions: attributes, memberships, ADMIN OPTION, and DB/schema boundaries
+DO $$
+DECLARE
+  expected_auth_binding_count integer;
+  expected_identity_binding_count integer;
+  unexpected_membership_count integer;
+  app_role record;
+  auth_reader_role record;
+  auth_role record;
+  id_access_role record;
+  id_role record;
+BEGIN
+  SELECT * INTO app_role FROM pg_roles WHERE rolname = 'incidentiq_app';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_app role is missing';
+  END IF;
+
+  SELECT * INTO auth_reader_role FROM pg_roles WHERE rolname = 'incidentiq_auth_reader';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_auth_reader role is missing';
+  END IF;
+
+  SELECT * INTO auth_role FROM pg_roles WHERE rolname = 'incidentiq_auth';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_auth role is missing';
+  END IF;
+
+  SELECT * INTO id_access_role FROM pg_roles WHERE rolname = 'incidentiq_identity_access';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_identity_access role is missing';
+  END IF;
+
+  SELECT * INTO id_role FROM pg_roles WHERE rolname = 'incidentiq_identity';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_identity role is missing';
+  END IF;
+
+  IF app_role.rolcanlogin IS DISTINCT FROM true
+     OR app_role.rolsuper IS DISTINCT FROM false
+     OR app_role.rolcreaterole IS DISTINCT FROM false
+     OR app_role.rolcreatedb IS DISTINCT FROM false
+     OR app_role.rolinherit IS DISTINCT FROM false
+     OR app_role.rolbypassrls IS DISTINCT FROM false
+     OR app_role.rolreplication IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_app attributes violate least-privilege policy';
+  END IF;
+
+  IF auth_reader_role.rolcanlogin IS DISTINCT FROM false
+     OR auth_reader_role.rolsuper IS DISTINCT FROM false
+     OR auth_reader_role.rolcreaterole IS DISTINCT FROM false
+     OR auth_reader_role.rolcreatedb IS DISTINCT FROM false
+     OR auth_reader_role.rolinherit IS DISTINCT FROM false
+     OR auth_reader_role.rolbypassrls IS DISTINCT FROM false
+     OR auth_reader_role.rolreplication IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_auth_reader attributes violate NOLOGIN policy';
+  END IF;
+
+  IF auth_role.rolcanlogin IS DISTINCT FROM true
+     OR auth_role.rolsuper IS DISTINCT FROM false
+     OR auth_role.rolcreaterole IS DISTINCT FROM false
+     OR auth_role.rolcreatedb IS DISTINCT FROM false
+     OR auth_role.rolinherit IS DISTINCT FROM true
+     OR auth_role.rolbypassrls IS DISTINCT FROM false
+     OR auth_role.rolreplication IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_auth attributes violate least-privilege policy';
+  END IF;
+
+  IF id_access_role.rolcanlogin IS DISTINCT FROM false
+     OR id_access_role.rolsuper IS DISTINCT FROM false
+     OR id_access_role.rolcreaterole IS DISTINCT FROM false
+     OR id_access_role.rolcreatedb IS DISTINCT FROM false
+     OR id_access_role.rolinherit IS DISTINCT FROM false
+     OR id_access_role.rolbypassrls IS DISTINCT FROM false
+     OR id_access_role.rolreplication IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_identity_access attributes violate NOLOGIN policy';
+  END IF;
+
+  IF id_role.rolcanlogin IS DISTINCT FROM true
+     OR id_role.rolsuper IS DISTINCT FROM false
+     OR id_role.rolcreaterole IS DISTINCT FROM false
+     OR id_role.rolcreatedb IS DISTINCT FROM false
+     OR id_role.rolinherit IS DISTINCT FROM true
+     OR id_role.rolbypassrls IS DISTINCT FROM false
+     OR id_role.rolreplication IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'Provisioning verification failed: incidentiq_identity attributes violate least-privilege policy';
+  END IF;
+
+  -- Require exact bindings (without ADMIN OPTION)
+  SELECT COUNT(*) INTO expected_auth_binding_count
+  FROM pg_auth_members am
+  JOIN pg_roles granted_role ON granted_role.oid = am.roleid
+  JOIN pg_roles member_role ON member_role.oid = am.member
+  WHERE granted_role.rolname = 'incidentiq_auth_reader'
+    AND member_role.rolname = 'incidentiq_auth'
+    AND am.admin_option = false;
+
+  SELECT COUNT(*) INTO expected_identity_binding_count
+  FROM pg_auth_members am
+  JOIN pg_roles granted_role ON granted_role.oid = am.roleid
+  JOIN pg_roles member_role ON member_role.oid = am.member
+  WHERE granted_role.rolname = 'incidentiq_identity_access'
+    AND member_role.rolname = 'incidentiq_identity'
+    AND am.admin_option = false;
+
+  IF expected_auth_binding_count <> 1 OR expected_identity_binding_count <> 1 THEN
+    RAISE EXCEPTION 'Provisioning verification failed: missing expected role bindings (auth=%, identity=%)',
+      expected_auth_binding_count, expected_identity_binding_count;
+  END IF;
+
+  -- Reject any unexpected membership or ADMIN OPTION involving any runtime role
+  SELECT COUNT(*) INTO unexpected_membership_count
+  FROM pg_auth_members am
+  JOIN pg_roles granted_role ON granted_role.oid = am.roleid
+  JOIN pg_roles member_role ON member_role.oid = am.member
+  WHERE (
+      granted_role.rolname IN (
+        'incidentiq_app', 'incidentiq_auth_reader', 'incidentiq_auth', 'incidentiq_identity_access', 'incidentiq_identity'
+      )
+      OR member_role.rolname IN (
+        'incidentiq_app', 'incidentiq_auth_reader', 'incidentiq_auth', 'incidentiq_identity_access', 'incidentiq_identity'
+      )
+    )
+    AND NOT (
+      am.admin_option = false
+      AND (
+        (granted_role.rolname = 'incidentiq_auth_reader' AND member_role.rolname = 'incidentiq_auth')
+        OR (granted_role.rolname = 'incidentiq_identity_access' AND member_role.rolname = 'incidentiq_identity')
+      )
+    );
+
+  IF unexpected_membership_count > 0 THEN
+    RAISE EXCEPTION 'Provisioning verification failed: found % unexpected role membership(s) or ADMIN OPTION grant(s)',
+      unexpected_membership_count;
+  END IF;
+
+  IF NOT has_database_privilege('incidentiq_app', 'incidentiq_db', 'CONNECT')
+     OR has_database_privilege('incidentiq_app', 'incidentiq_db', 'TEMPORARY')
+     OR NOT has_database_privilege('incidentiq_auth', 'incidentiq_db', 'CONNECT')
+     OR has_database_privilege('incidentiq_auth', 'incidentiq_db', 'TEMPORARY')
+     OR NOT has_database_privilege('incidentiq_identity', 'incidentiq_db', 'CONNECT')
+     OR has_database_privilege('incidentiq_identity', 'incidentiq_db', 'TEMPORARY')
+     OR has_database_privilege('incidentiq_auth_reader', 'incidentiq_db', 'CONNECT')
+     OR has_database_privilege('incidentiq_identity_access', 'incidentiq_db', 'CONNECT')
+     OR NOT has_database_privilege('incidentiq_user', 'incidentiq_db', 'CONNECT') THEN
+    RAISE EXCEPTION 'Provisioning verification failed: database CONNECT/TEMPORARY privileges violate least-privilege policy';
+  END IF;
+
+  IF has_schema_privilege('incidentiq_app', 'public', 'CREATE')
+     OR has_schema_privilege('incidentiq_auth', 'public', 'CREATE')
+     OR has_schema_privilege('incidentiq_auth_reader', 'public', 'CREATE')
+     OR has_schema_privilege('incidentiq_identity', 'public', 'CREATE')
+     OR has_schema_privilege('incidentiq_identity_access', 'public', 'CREATE')
+     OR has_schema_privilege('incidentiq_app', 'drizzle', 'USAGE')
+     OR has_schema_privilege('incidentiq_auth', 'drizzle', 'USAGE')
+     OR has_schema_privilege('incidentiq_auth_reader', 'drizzle', 'USAGE')
+     OR has_schema_privilege('incidentiq_identity', 'drizzle', 'USAGE')
+     OR has_schema_privilege('incidentiq_identity_access', 'drizzle', 'USAGE') THEN
+    RAISE EXCEPTION 'Provisioning verification failed: schema CREATE or drizzle USAGE privilege detected on runtime roles';
+  END IF;
+END
+$$;

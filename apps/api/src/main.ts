@@ -2,7 +2,9 @@ import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Logger } from '@nestjs/common';
+import helmet from '@fastify/helmet';
 import { AppModule } from './app.module';
+import { ZodValidationPipe } from './common/pipes/zod-validation.pipe';
 
 async function bootstrap() {
   const logger = new Logger('IncidentIQ-API');
@@ -14,13 +16,31 @@ async function bootstrap() {
     })
   );
 
+  // Register Helmet security headers with Swagger UI-compatible CSP
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: [`'self'`],
+        scriptSrc: [`'self'`, `'unsafe-inline'`],
+        styleSrc: [`'self'`, `'unsafe-inline'`],
+        imgSrc: [`'self'`, 'data:', 'https:'],
+        connectSrc: [`'self'`],
+      },
+    },
+  });
+
+  // Register global Zod validation pipe
+  app.useGlobalPipes(new ZodValidationPipe());
+
   // Set global route prefix
   app.setGlobalPrefix('api/v1');
 
-  // Enable CORS
+  // Restrict CORS to configured frontend origin
+  const frontendOrigin = process.env.FRONTEND_URL || 'http://localhost:3000';
+
   app.enableCors({
-    origin: '*',
-    methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+    origin: frontendOrigin,
+    methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
     credentials: true,
   });
 
