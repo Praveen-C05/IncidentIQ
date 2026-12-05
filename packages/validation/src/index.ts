@@ -41,22 +41,94 @@ export const loginSchema = z.object({
 });
 
 // Organization & Project Schemas
-export const createProjectSchema = z.object({
-  name: z.string().min(2, 'Project name is required'),
-  slug: z.string().min(2).regex(/^[a-z0-9-]+$/, 'Slug must be alphanumeric lowercase with hyphens'),
-  description: z.string().optional(),
-});
+export const createProjectSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Project name is required')
+      .max(255, 'Project name must not exceed 255 characters'),
+    slug: z
+      .string()
+      .trim()
+      .min(2, 'Slug must be at least 2 characters')
+      .max(255, 'Slug must not exceed 255 characters')
+      .regex(/^[a-z0-9-]+$/, 'Slug must be alphanumeric lowercase with hyphens'),
+    description: z.string().trim().max(2000).optional(),
+  })
+  .strict();
+
+export const createEnvironmentSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Environment name is required')
+      .max(100, 'Environment name must not exceed 100 characters'),
+    slug: z
+      .string()
+      .trim()
+      .min(2, 'Slug must be at least 2 characters')
+      .max(100, 'Slug must not exceed 100 characters')
+      .regex(/^[a-z0-9-]+$/, 'Slug must be alphanumeric lowercase with hyphens'),
+    type: z.enum(['DEVELOPMENT', 'STAGING', 'PRODUCTION']),
+  })
+  .strict();
 
 // Service Catalog Schemas
-export const createServiceSchema = z.object({
-  projectId: z.string().uuid(),
-  environmentId: z.string().uuid(),
-  name: z.string().min(2, 'Service name is required'),
-  slug: z.string().min(2).regex(/^[a-z0-9-]+$/),
-  description: z.string().optional(),
-  tier: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(2),
-  repositoryUrl: z.string().url().optional(),
-});
+export const createServiceSchema = z
+  .object({
+    projectId: z.string().uuid(),
+    environmentId: z.string().uuid(),
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Service name is required')
+      .max(255, 'Service name must not exceed 255 characters'),
+    slug: z
+      .string()
+      .trim()
+      .min(2, 'Slug must be at least 2 characters')
+      .max(255, 'Slug must not exceed 255 characters')
+      .regex(/^[a-z0-9-]+$/, 'Slug must be alphanumeric lowercase with hyphens'),
+    description: z.string().trim().max(2000).optional(),
+    tier: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(2),
+    repositoryUrl: z
+      .string()
+      .trim()
+      .url('Repository URL must be a valid URL')
+      .max(2048)
+      .refine(
+        (url) => {
+          try {
+            const protocol = new URL(url).protocol.toLowerCase();
+            return protocol === 'https:' || protocol === 'http:';
+          } catch {
+            return false;
+          }
+        },
+        {
+          message: 'Repository URL must use http or https',
+        },
+      )
+      .optional(),
+  })
+  .strict();
+
+export const createServiceDependencySchema = z
+  .object({
+    upstreamServiceId: z.string().uuid(),
+    downstreamServiceId: z.string().uuid(),
+    dependencyType: z
+      .enum(['SYNCHRONOUS_HTTP', 'GRPC', 'MESSAGE_QUEUE', 'DATABASE'])
+      .default('SYNCHRONOUS_HTTP'),
+    isCritical: z.boolean().default(true),
+  })
+  .strict()
+  .refine((data) => data.upstreamServiceId !== data.downstreamServiceId, {
+    message: 'A service cannot depend on itself',
+    path: ['downstreamServiceId'],
+  });
 
 // Telemetry Ingestion Schemas
 export const telemetryIngestSchema = z.object({
@@ -100,7 +172,9 @@ export const approveRemediationSchema = z.object({
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
+export type CreateEnvironmentInput = z.infer<typeof createEnvironmentSchema>;
 export type CreateServiceInput = z.infer<typeof createServiceSchema>;
+export type CreateServiceDependencyInput = z.infer<typeof createServiceDependencySchema>;
 export type TelemetryIngestInput = z.infer<typeof telemetryIngestSchema>;
 export type CreateIncidentInput = z.infer<typeof createIncidentSchema>;
 export type UpdateIncidentStatusInput = z.infer<typeof updateIncidentStatusSchema>;
